@@ -2,6 +2,7 @@ package cmds
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -45,7 +46,9 @@ type Asker interface {
 }
 
 type CmdGlobal struct {
-	Asker Asker
+	Asker          Asker
+	requestContext context.Context
+	autonomous     bool
 
 	config *config.Config
 	os     *sys.OS
@@ -125,7 +128,12 @@ func (c *CmdGlobal) CheckRemoteConnectivity(remoteName string, remote *config.Re
 	// Get the server certificate of the remote.
 	oldServerCert := remote.ServerCert.Certificate
 	if remote.AuthType != config.AuthTypeUntrusted && oldServerCert == nil {
-		resp, err := http.Get(remote.Addr)
+		req, err := http.NewRequestWithContext(c.httpContext(), http.MethodGet, remote.Addr, nil)
+		if err != nil {
+			return err
+		}
+
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			var urlErr *url.Error
 			if !errors.As(err, &urlErr) {
@@ -145,6 +153,10 @@ func (c *CmdGlobal) CheckRemoteConnectivity(remoteName string, remote *config.Re
 
 	// Prompt the user if the server cert changes.
 	if remote.ServerCert.Certificate != oldServerCert && remote.ServerCert.Certificate != nil {
+		if c.autonomous {
+			return fmt.Errorf("Preconfigure trusted server certificates before running migration tests")
+		}
+
 		trustedCert, err := c.Asker.AskBool(fmt.Sprintf("Server presented an untrusted TLS certificate with SHA256 fingerprint %s. Is this the correct fingerprint? (yes/no) [default=no]: ", localtls.CertFingerprint(remote.ServerCert.Certificate)), "no")
 		if err != nil {
 			return err
@@ -275,7 +287,11 @@ func (c *CmdGlobal) requestFunc(client *http.Client) func(*http.Request) (*http.
 		var resp *http.Response
 		remote := c.GetDefaultRemote()
 		var err error
-		if remote.AuthType == config.AuthTypeOIDC {
+		if !c.FlagForceLocal && remote.AuthType == config.AuthTypeOIDC {
+			if c.autonomous {
+				return nil, fmt.Errorf("Migration tests require TLS client authentication or a local Unix socket; interactive OIDC is unsupported")
+			}
+
 			transport := &http.Transport{TLSClientConfig: &tls.Config{}}
 			localtls.TLSConfigWithTrustedCert(transport.TLSClientConfig, remote.ServerCert.Certificate)
 			oidcClient := oidc.NewClient(&http.Client{Transport: transport}, c.config.OIDCTokenPath(c.config.DefaultRemote))
@@ -312,11 +328,24 @@ func (c *CmdGlobal) parseResponse(resp *http.Response) (*incusAPI.Response, erro
 }
 
 func (c *CmdGlobal) makeHTTPRequest(endpoint string, method string, query string, reader io.Reader) (*incusAPI.Response, http.Header, error) {
+	return c.makeHTTPRequestContext(c.httpContext(), endpoint, method, query, reader)
+}
+
+func (c *CmdGlobal) httpContext() context.Context {
+	if c.requestContext != nil {
+		return c.requestContext
+	}
+
+	return context.Background()
+}
+
+func (c *CmdGlobal) makeHTTPRequestContext(ctx context.Context, endpoint string, method string, query string, reader io.Reader) (*incusAPI.Response, http.Header, error) {
 	req, client, err := c.buildRequest(endpoint, method, query, reader)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	req = req.WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.requestFunc(client)(req) //nolint:bodyclose // bodyclose can't handle nested functions.
 	if err != nil {
@@ -395,6 +424,12 @@ func getHTTPSClient(serverCert *x509.Certificate, certInfo *localtls.CertInfo) *
 
 	// Define the https transport
 	tlsConfig := &tls.Config{}
+	// Incus adjusts the CA fields on the certificate passed to this helper.
+	if serverCert != nil {
+		certCopy := *serverCert
+		serverCert = &certCopy
+	}
+
 	localtls.TLSConfigWithTrustedCert(tlsConfig, serverCert)
 	tlsConfig.Certificates = []tls.Certificate{cert}
 	transport := &http.Transport{

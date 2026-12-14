@@ -302,6 +302,31 @@ definitions:
         title: BatchPut defines the configurable fields of Batch.
         type: object
         x-go-package: github.com/FuturFusion/migration-manager/shared/api
+    BatchResetGuard:
+        properties:
+            allowed_instances:
+                items:
+                    format: uuid
+                    type: string
+                type: array
+                x-go-name: AllowedInstances
+            definition:
+                $ref: '#/definitions/BatchPut'
+            initial_queue:
+                items:
+                    $ref: '#/definitions/QueueEntry'
+                type: array
+                x-go-name: InitialQueue
+            initial_start_date:
+                format: date-time
+                type: string
+                x-go-name: InitialStartDate
+            run_id:
+                type: string
+                x-go-name: RunID
+        title: BatchResetGuard limits an automated reset to its recorded definition and migration attempts.
+        type: object
+        x-go-package: github.com/FuturFusion/migration-manager/shared/api
     BatchStatusType:
         type: string
         x-go-package: github.com/FuturFusion/migration-manager/shared/api
@@ -1060,6 +1085,71 @@ definitions:
                 x-go-name: AllowUnknownOS
         type: object
         x-go-package: github.com/FuturFusion/migration-manager/shared/api
+    InstanceTarget:
+        properties:
+            architecture:
+                type: string
+                x-go-name: Architecture
+            config:
+                additionalProperties:
+                    type: string
+                type: object
+                x-go-name: Config
+            devices:
+                additionalProperties:
+                    additionalProperties:
+                        type: string
+                    type: object
+                type: object
+                x-go-name: Devices
+            guest_error:
+                type: string
+                x-go-name: GuestError
+            guest_processes:
+                format: int64
+                type: integer
+                x-go-name: GuestProcesses
+            guest_state_observed:
+                type: boolean
+                x-go-name: GuestStateObserved
+            name:
+                type: string
+                x-go-name: Name
+            observed_at:
+                format: date-time
+                type: string
+                x-go-name: ObservedAt
+            project:
+                type: string
+                x-go-name: Project
+            status:
+                type: string
+                x-go-name: Status
+            type:
+                type: string
+                x-go-name: Type
+            volumes:
+                additionalProperties:
+                    $ref: '#/definitions/InstanceTargetVolume'
+                type: object
+                x-go-name: Volumes
+        title: InstanceTarget is an independent, filtered observation of a migrated Incus VM.
+        type: object
+        x-go-package: github.com/FuturFusion/migration-manager/shared/api
+    InstanceTargetVolume:
+        properties:
+            capacity:
+                type: string
+                x-go-name: Capacity
+            capacity_source:
+                type: string
+                x-go-name: CapacitySource
+            error:
+                type: string
+                x-go-name: Error
+        title: InstanceTargetVolume describes a volume read from the target storage API.
+        type: object
+        x-go-package: github.com/FuturFusion/migration-manager/shared/api
     LifecycleAction:
         type: string
         x-go-package: github.com/FuturFusion/migration-manager/shared/api
@@ -1229,6 +1319,11 @@ definitions:
                 example: true
                 type: boolean
                 x-go-name: Running
+            source_was_running:
+                description: Original source power state at queue creation; absent for older queue entries.
+                readOnly: true
+                type: boolean
+                x-go-name: SourceWasRunning
             storage_pools:
                 additionalProperties:
                     type: string
@@ -1247,6 +1342,11 @@ definitions:
                 example: default
                 type: string
                 x-go-name: TargetProject
+            test_run_id:
+                description: Owner of an automated test migration; preserved across placement updates.
+                readOnly: true
+                type: string
+                x-go-name: TestRunID
         title: Placement indicates the destination for a queue entry's instance.
         type: object
         x-go-package: github.com/FuturFusion/migration-manager/shared/api
@@ -1318,6 +1418,12 @@ definitions:
     ServerUntrusted:
         description: ServerUntrusted represents a server configuration for an untrusted client
         properties:
+            api_extensions:
+                description: Supported optional API capabilities.
+                items:
+                    type: string
+                type: array
+                x-go-name: APIExtensions
             api_status:
                 description: Support status of the current API (one of "devel", "stable" or "deprecated")
                 example: stable
@@ -1362,6 +1468,10 @@ definitions:
                     core.https_address: :6443
                 type: object
                 x-go-name: Config
+            server_fingerprint:
+                description: SHA256 fingerprint of the daemon certificate, used to bind test recovery to its original server.
+                type: string
+                x-go-name: ServerFingerprint
             server_version:
                 description: Server version
                 example: 1.0.0
@@ -2474,6 +2584,36 @@ paths:
             summary: Update the batch
             tags:
                 - batches
+    /1.0/batches/{name}/:reset-full:
+        post:
+            consumes:
+                - application/json
+            description: Removes queued target VMs and their migration volumes, restores previously running source VMs, and resets the batch.
+            operationId: batches_reset_full_post
+            parameters:
+                - in: path
+                  name: name
+                  required: true
+                  type: string
+                - description: Optional guard restricting cleanup to a recorded test attempt
+                  in: body
+                  name: guard
+                  schema:
+                    $ref: '#/definitions/BatchResetGuard'
+            responses:
+                "200":
+                    $ref: '#/responses/EmptySyncResponse'
+                "400":
+                    $ref: '#/responses/BadRequest'
+                "403":
+                    $ref: '#/responses/Forbidden'
+                "412":
+                    description: The batch definition or migration attempt changed
+                "500":
+                    $ref: '#/responses/InternalServerError'
+            summary: Fully reset a batch, including completed target instances
+            tags:
+                - batches
     /1.0/batches/{name}/instances:
         get:
             description: Returns a list of instances assigned to this batch (URLs).
@@ -2601,6 +2741,10 @@ paths:
                   in: path
                   name: name
                   required: true
+                  type: string
+                - description: Optional UUID identifying an autonomous migration test attempt
+                  in: query
+                  name: test_run_id
                   type: string
             produces:
                 - application/json
@@ -2755,6 +2899,38 @@ paths:
                 "500":
                     $ref: '#/responses/InternalServerError'
             summary: Get the instance
+            tags:
+                - instances
+    /1.0/instances/{uuid}/target:
+        get:
+            description: Reads effective configuration and volume sizes directly from Incus, with optional guest-state observation.
+            operationId: instance_target_get
+            parameters:
+                - in: path
+                  name: uuid
+                  required: true
+                  type: string
+                - description: Set to 1 to also read guest state without starting the VM.
+                  in: query
+                  name: guest
+                  type: string
+            responses:
+                "200":
+                    description: Independent target observation
+                    schema:
+                        properties:
+                            metadata:
+                                $ref: '#/definitions/InstanceTarget'
+                        type: object
+                "400":
+                    $ref: '#/responses/BadRequest'
+                "403":
+                    $ref: '#/responses/Forbidden'
+                "404":
+                    $ref: '#/responses/NotFound'
+                "500":
+                    $ref: '#/responses/InternalServerError'
+            summary: Observe a completed migration on its target
             tags:
                 - instances
     /1.0/instances/{uuid}/logs:

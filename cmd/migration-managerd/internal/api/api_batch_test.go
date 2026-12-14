@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	incusAPI "github.com/lxc/incus/v7/shared/api"
 	"github.com/stretchr/testify/require"
 
 	"github.com/FuturFusion/migration-manager/internal/migration"
@@ -17,6 +19,7 @@ import (
 	"github.com/FuturFusion/migration-manager/internal/properties"
 	"github.com/FuturFusion/migration-manager/internal/source"
 	"github.com/FuturFusion/migration-manager/internal/target"
+	"github.com/FuturFusion/migration-manager/internal/testing/boom"
 	"github.com/FuturFusion/migration-manager/shared/api"
 )
 
@@ -28,8 +31,14 @@ func TestBatchAPI_reset(t *testing.T) {
 	type queue map[api.MigrationStatusType][]string
 
 	cases := []struct {
-		name  string
-		force bool
+		name          string
+		force         bool
+		full          bool
+		cleanupErr    error
+		wrongIdentity bool
+		originalPower map[string]bool
+		targetPower   map[string]bool
+		guardKind     string
 
 		status api.BatchStatusType
 
@@ -40,8 +49,73 @@ func TestBatchAPI_reset(t *testing.T) {
 		wantStatus       api.BatchStatusType
 		cleanupVMs       []string
 		powerOnVMs       []string
+		powerOffVMs      []string
 		wantQueueEntries int
 	}{
+		{
+			name: "guarded reset rejects a replacement attempt of the same instance",
+			full: true, guardKind: "replacement", vms: vms{true: {"vm1"}},
+			queue:          queue{api.MIGRATIONSTATUS_FINISHED: {"vm1"}},
+			wantHTTPStatus: http.StatusPreconditionFailed, wantStatus: api.BATCHSTATUS_RUNNING, wantQueueEntries: 1,
+		},
+		{
+			name: "guarded reset rejects a changed definition atomically",
+			full: true, guardKind: "definition", vms: vms{true: {"vm1"}},
+			queue:          queue{api.MIGRATIONSTATUS_FINISHED: {"vm1"}},
+			wantHTTPStatus: http.StatusPreconditionFailed, wantStatus: api.BATCHSTATUS_RUNNING, wantQueueEntries: 1,
+		},
+		{
+			name: "guarded reset accepts its own attempt",
+			full: true, guardKind: "own", vms: vms{true: {"vm1"}},
+			queue:          queue{api.MIGRATIONSTATUS_FINISHED: {"vm1"}},
+			wantHTTPStatus: http.StatusOK, wantStatus: api.BATCHSTATUS_DEFINED,
+			cleanupVMs: []string{"vm1"}, powerOnVMs: []string{"vm1"},
+		},
+		{
+			name:           "full reset restores source power independently of target overrides",
+			full:           true,
+			vms:            vms{true: {"vm1"}, false: {"vm2"}},
+			queue:          queue{api.MIGRATIONSTATUS_FINISHED: {"vm1", "vm2"}},
+			originalPower:  map[string]bool{"vm1": true, "vm2": false},
+			targetPower:    map[string]bool{"vm1": false, "vm2": true},
+			wantHTTPStatus: http.StatusOK,
+			wantStatus:     api.BATCHSTATUS_DEFINED,
+			cleanupVMs:     []string{"vm1", "vm2"},
+			powerOnVMs:     []string{"vm1"},
+			powerOffVMs:    []string{"vm2"},
+		},
+		{
+			name:             "full reset refuses a target belonging to another source instance",
+			full:             true,
+			wrongIdentity:    true,
+			vms:              vms{true: {"vm1"}},
+			queue:            queue{api.MIGRATIONSTATUS_FINISHED: {"vm1"}},
+			wantHTTPStatus:   http.StatusInternalServerError,
+			wantStatus:       api.BATCHSTATUS_STOPPED,
+			wantQueueEntries: 1,
+		},
+		{
+			name:             "full reset removes completed VMs and restores previously running sources",
+			full:             true,
+			vms:              vms{true: {"vm1"}, false: {"vm2"}},
+			queue:            queue{api.MIGRATIONSTATUS_FINISHED: {"vm1", "vm2"}},
+			wantHTTPStatus:   http.StatusOK,
+			wantStatus:       api.BATCHSTATUS_DEFINED,
+			cleanupVMs:       []string{"vm1", "vm2"},
+			powerOnVMs:       []string{"vm1"},
+			wantQueueEntries: 0,
+		},
+		{
+			name:             "full reset retains queue records on cleanup failure",
+			full:             true,
+			cleanupErr:       boom.Error,
+			vms:              vms{true: {"vm1"}},
+			queue:            queue{api.MIGRATIONSTATUS_FINISHED: {"vm1"}},
+			wantHTTPStatus:   http.StatusInternalServerError,
+			wantStatus:       api.BATCHSTATUS_STOPPED,
+			cleanupVMs:       []string{"vm1"},
+			wantQueueEntries: 1,
+		},
 		{
 			name:   "success - clear all queue entries with force flag",
 			status: api.BATCHSTATUS_RUNNING,
@@ -137,7 +211,7 @@ func TestBatchAPI_reset(t *testing.T) {
 			}(),
 
 			powerOnVMs: func() (v []string) {
-				for i := range 6 {
+				for i := range 5 {
 					v = append(v, "vm"+strconv.Itoa(i+1+6))
 				}
 
@@ -245,8 +319,12 @@ func TestBatchAPI_reset(t *testing.T) {
 			t.Logf("\n\nTEST %02d: %s\n\n", i, tc.name)
 
 			d := daemonSetup(t)
-			client, srvURL := startTestDaemon(t, d, []APIEndpoint{batchResetCmd}, nil)
+			client, srvURL := startTestDaemon(t, d, []APIEndpoint{batchResetCmd, batchResetFullCmd}, nil)
 			path := srvURL + "/1.0/batches/b1/:reset"
+			if tc.full {
+				path += "-full"
+			}
+
 			if tc.force {
 				path = path + "?force=1"
 			}
@@ -300,6 +378,7 @@ func TestBatchAPI_reset(t *testing.T) {
 			}
 
 			statesByName := map[string]api.MigrationStatusType{}
+			runID := uuid.NewString()
 			for state, vms := range tc.queue {
 				for _, vm := range vms {
 					q := migration.QueueEntry{
@@ -308,6 +387,23 @@ func TestBatchAPI_reset(t *testing.T) {
 						MigrationStatus: state,
 						SecretToken:     uuid.New(),
 						Placement:       api.Placement{TargetName: "tgt", TargetProject: "default", StoragePools: map[string]string{"root": "default"}, Networks: map[string]api.NetworkPlacement{}, Running: runningByName[vm]},
+					}
+
+					originalPower, found := tc.originalPower[vm]
+					if tc.guardKind != "" {
+						q.Placement.TestRunID = runID
+						if tc.guardKind == "replacement" {
+							q.Placement.TestRunID = uuid.NewString()
+						}
+					}
+
+					if found {
+						q.Placement.SourceWasRunning = &originalPower
+					}
+
+					targetPower, found := tc.targetPower[vm]
+					if found {
+						q.Placement.Running = targetPower
 					}
 
 					_, err = d.queue.CreateEntry(t.Context(), q)
@@ -323,18 +419,36 @@ func TestBatchAPI_reset(t *testing.T) {
 				source.NewVMSource = origSource
 			}()
 
+			var cleaned []string
+			var poweredOn []string
+			var poweredOff []string
 			target.NewTarget = func(tgt api.Target) (target.Target, error) {
 				return &target.TargetMock{
 					TimeoutFunc:    func() time.Duration { return time.Second },
 					GetNameFunc:    func() string { return tgt.Name },
 					ConnectFunc:    func(ctx context.Context) error { return nil },
 					SetProjectFunc: func(project string) error { return nil },
+					GetInstanceFunc: func(name string) (*incusAPI.Instance, string, error) {
+						id := uuidsByName[name]
+						if tc.wrongIdentity {
+							id = uuid.New()
+						}
+
+						return &incusAPI.Instance{InstancePut: incusAPI.InstancePut{Config: map[string]string{
+							"user.migration_source": "src", "volatile.uuid": id.String(),
+						}}}, "", nil
+					},
 					CleanupVMFunc: func(ctx context.Context, name string, requireWorkerVolume bool) error {
 						status, ok := statesByName[name]
 						require.True(t, ok)
-						require.NotEqual(t, api.MIGRATIONSTATUS_FINISHED, status)
+						if !tc.full {
+							require.NotEqual(t, api.MIGRATIONSTATUS_FINISHED, status)
+						}
+
+						require.Equal(t, !tc.force && !tc.full, requireWorkerVolume)
 						require.Contains(t, tc.cleanupVMs, name)
-						return nil
+						cleaned = append(cleaned, name)
+						return tc.cleanupErr
 					},
 				}, nil
 			}
@@ -347,15 +461,42 @@ func TestBatchAPI_reset(t *testing.T) {
 					PowerOnVMFunc: func(ctx context.Context, name string) error {
 						status, ok := statesByName[name]
 						require.True(t, ok)
-						require.NotEqual(t, api.MIGRATIONSTATUS_FINISHED, status)
+						if !tc.full {
+							require.NotEqual(t, api.MIGRATIONSTATUS_FINISHED, status)
+						}
+
 						require.Contains(t, tc.powerOnVMs, name)
+						poweredOn = append(poweredOn, name)
+						return nil
+					},
+					PowerOffVMFunc: func(ctx context.Context, name string) error {
+						require.Contains(t, tc.powerOffVMs, name)
+						poweredOff = append(poweredOff, name)
 						return nil
 					},
 				}, nil
 			}
 
-			statusCode, _ := probeAPI(t, client, http.MethodPost, path, nil, nil)
+			var content []byte
+			if tc.guardKind != "" {
+				guard := api.BatchResetGuard{RunID: runID, Definition: batch.ToAPI(nil).BatchPut}
+				for _, id := range uuidsByName {
+					guard.AllowedInstances = append(guard.AllowedInstances, id)
+				}
+
+				if tc.guardKind == "definition" {
+					guard.Definition.IncludeExpression = "false"
+				}
+
+				content, err = json.Marshal(guard)
+				require.NoError(t, err)
+			}
+
+			statusCode, _ := probeAPI(t, client, http.MethodPost, path, bytes.NewReader(content), nil)
 			require.Equal(t, tc.wantHTTPStatus, statusCode)
+			require.ElementsMatch(t, tc.cleanupVMs, cleaned)
+			require.ElementsMatch(t, tc.powerOnVMs, poweredOn)
+			require.ElementsMatch(t, tc.powerOffVMs, poweredOff)
 			resultBatch, err := d.batch.GetByName(t.Context(), "b1")
 			require.NoError(t, err)
 			require.Equal(t, tc.wantStatus, resultBatch.Status)

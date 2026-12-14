@@ -445,6 +445,7 @@ type cmdBatchReset struct {
 	global *CmdGlobal
 
 	flagForce bool
+	flagFull  bool
 }
 
 func (c *cmdBatchReset) Command() *cobra.Command {
@@ -456,6 +457,7 @@ func (c *cmdBatchReset) Command() *cobra.Command {
 `
 
 	cmd.Flags().BoolVarP(&c.flagForce, "force", "f", false, "Clear all queue entries, even finished ones. Finished target instances will not be cleaned up")
+	cmd.Flags().BoolVar(&c.flagFull, "full", false, "Delete completed target VMs and migration volumes and restore source power (implies --force)")
 	cmd.RunE = c.Run
 
 	return cmd
@@ -476,7 +478,12 @@ func (c *cmdBatchReset) Run(cmd *cobra.Command, args []string) error {
 	}
 
 	// Reset the batch.
-	_, _, err = c.global.doHTTPRequestV1("/batches/"+name+"/:reset", http.MethodPost, query, nil)
+	action := ":reset"
+	if c.flagFull {
+		action = ":reset-full"
+	}
+
+	_, _, err = c.global.doHTTPRequestV1("/batches/"+name+"/"+action, http.MethodPost, query, nil)
 	if err != nil {
 		return err
 	}

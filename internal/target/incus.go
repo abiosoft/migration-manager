@@ -720,6 +720,11 @@ func (t *InternalIncusTarget) SetupVM(ctx context.Context, instDef migration.Ins
 	return nil
 }
 
+type vmCleanupPlan struct {
+	Location string                     `json:"location"`
+	Volumes  map[string]map[string]bool `json:"volumes"`
+}
+
 // CleanupVM fully deletes the VM and all of its volumes.
 func (t *InternalIncusTarget) CleanupVM(ctx context.Context, name string, requireWorkerVolume bool) error {
 	names, err := t.GetInstanceNames()
@@ -753,16 +758,6 @@ func (t *InternalIncusTarget) CleanupVM(ctx context.Context, name string, requir
 		}
 	}
 
-	op, err := t.incusClient.DeleteInstance(name)
-	if err != nil {
-		return fmt.Errorf("Failed to send delete request for instance %q: %w", name, err)
-	}
-
-	err = op.WaitContext(ctx)
-	if err != nil {
-		return fmt.Errorf("Failed to wait for delete operation for instance %q: %w", name, err)
-	}
-
 	volsByPool := map[string]map[string]bool{}
 	for _, dev := range instInfo.Devices {
 		if dev["type"] == "disk" && dev["user.migration_source"] != "" && dev["source"] != "" && dev["pool"] != "" {
@@ -774,7 +769,38 @@ func (t *InternalIncusTarget) CleanupVM(ctx context.Context, name string, requir
 		}
 	}
 
-	tgtClient := t.incusClient.UseTarget(instInfo.Location)
+	plan := vmCleanupPlan{Location: instInfo.Location, Volumes: volsByPool}
+	if instInfo.Config["user.migration.cleanup"] != "" {
+		err = json.Unmarshal([]byte(instInfo.Config["user.migration.cleanup"]), &plan)
+		if err != nil {
+			return fmt.Errorf("Invalid cleanup journal for instance %q: %w", name, err)
+		}
+	} else if len(volsByPool) > 0 {
+		content, err := json.Marshal(plan)
+		if err != nil {
+			return err
+		}
+
+		instInfo.Config["user.migration.cleanup"] = string(content)
+		for deviceName, device := range instInfo.Devices {
+			if device["type"] == "disk" && device["user.migration_source"] != "" && device["source"] != "" && device["pool"] != "" {
+				delete(instInfo.Devices, deviceName)
+			}
+		}
+
+		op, err := t.UpdateInstance(name, instInfo.Writable(), "")
+		if err != nil {
+			return err
+		}
+
+		err = op.WaitContext(ctx)
+		if err != nil {
+			return err
+		}
+	}
+
+	volsByPool = plan.Volumes
+	tgtClient := t.incusClient.UseTarget(plan.Location)
 	for pool, volsByName := range volsByPool {
 		volNames, err := tgtClient.GetStoragePoolVolumeNames(pool)
 		if err != nil {
@@ -782,16 +808,17 @@ func (t *InternalIncusTarget) CleanupVM(ctx context.Context, name string, requir
 		}
 
 		for _, vol := range volNames {
+			vol = strings.TrimPrefix(vol, "custom/")
 			if volsByName[vol] {
 				err := tgtClient.DeleteStoragePoolVolume(pool, "custom", vol)
-				if err != nil {
+				if err != nil && !incusAPI.StatusErrorCheck(err, http.StatusNotFound) {
 					return fmt.Errorf("Failed to delete instance %q storage volume %q on pool %q: %w", name, vol, pool, err)
 				}
 			}
 		}
 	}
 
-	return nil
+	return t.DeleteVM(ctx, name)
 }
 
 func (t *InternalIncusTarget) DeleteVM(ctx context.Context, name string) error {

@@ -187,3 +187,8 @@ def placement(instance, batch):
 ```{note}
 A batch cannot be reset if its queue entries have reached the state where the corresponding source VM has powered off.
 ```
+
+Use `migration-manager batch reset <name> --force` to reset late-stage queue entries while retaining completed target VMs.
+For a full reset, use `migration-manager batch reset <name> --full`.
+This deletes completed target VMs and their migration volumes, restores previously running source VMs, and clears the queue.
+Shared worker volumes are retained.

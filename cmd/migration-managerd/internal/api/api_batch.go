@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -61,6 +63,12 @@ var batchResetCmd = APIEndpoint{
 	Path: "batches/{name}/:reset",
 
 	Post: APIEndpointAction{Handler: batchResetPost, AccessHandler: allowPermission(auth.ObjectTypeServer, auth.EntitlementCanDelete)},
+}
+
+var batchResetFullCmd = APIEndpoint{
+	Path: "batches/{name}/:reset-full",
+
+	Post: APIEndpointAction{Handler: batchResetFullPost, AccessHandler: allowPermission(auth.ObjectTypeServer, auth.EntitlementCanDelete)},
 }
 
 // swagger:operation GET /1.0/batches batches batches_get
@@ -682,6 +690,10 @@ func batchInstancesGet(d *Daemon, r *http.Request) response.Response {
 //	    description: Batch name
 //	    required: true
 //	    type: string
+//	  - in: query
+//	    name: test_run_id
+//	    description: Optional UUID identifying an autonomous migration test attempt
+//	    type: string
 //	responses:
 //	  "200":
 //	    $ref: "#/responses/EmptySyncResponse"
@@ -694,6 +706,16 @@ func batchInstancesGet(d *Daemon, r *http.Request) response.Response {
 var batchStartLock sync.Mutex
 
 func batchStartPost(d *Daemon, r *http.Request) response.Response {
+	ctx := r.Context()
+	if r.FormValue("test_run_id") != "" {
+		id, err := uuid.Parse(r.FormValue("test_run_id"))
+		if err != nil || id == uuid.Nil {
+			return response.BadRequest(fmt.Errorf("Invalid test run ID"))
+		}
+
+		ctx = migration.WithTestRunID(ctx, id)
+	}
+
 	batchStartLock.Lock()
 	defer batchStartLock.Unlock()
 
@@ -715,7 +737,7 @@ func batchStartPost(d *Daemon, r *http.Request) response.Response {
 	}
 
 	var batch api.Batch
-	err = transaction.Do(r.Context(), func(ctx context.Context) error {
+	err = transaction.Do(ctx, func(ctx context.Context) error {
 		b, err := d.batch.StartBatchByName(ctx, batchName, d.window, d.network, d.queue)
 		if err != nil {
 			return err
@@ -825,8 +847,62 @@ func batchStopPost(d *Daemon, r *http.Request) response.Response {
 //	  "500":
 //	    $ref: "#/responses/InternalServerError"
 func batchResetPost(d *Daemon, r *http.Request) response.Response {
+	return batchReset(d, r, false)
+}
+
+// swagger:operation POST /1.0/batches/{name}/:reset-full batches batches_reset_full_post
+//
+//	Fully reset a batch, including completed target instances
+//
+//	Removes queued target VMs and their migration volumes, restores previously running source VMs, and resets the batch.
+//
+//	---
+//	consumes:
+//	  - application/json
+//	parameters:
+//	  - in: path
+//	    name: name
+//	    required: true
+//	    type: string
+//	  - in: body
+//	    name: guard
+//	    description: Optional guard restricting cleanup to a recorded test attempt
+//	    schema:
+//	      $ref: "#/definitions/BatchResetGuard"
+//	responses:
+//	  "200":
+//	    $ref: "#/responses/EmptySyncResponse"
+//	  "400":
+//	    $ref: "#/responses/BadRequest"
+//	  "403":
+//	    $ref: "#/responses/Forbidden"
+//	  "412":
+//	    description: The batch definition or migration attempt changed
+//	  "500":
+//	    $ref: "#/responses/InternalServerError"
+func batchResetFullPost(d *Daemon, r *http.Request) response.Response {
+	return batchReset(d, r, true)
+}
+
+func batchReset(d *Daemon, r *http.Request, cleanupCompleted bool) response.Response {
+	var guard *api.BatchResetGuard
+	if cleanupCompleted && r.Body != nil {
+		decoder := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024))
+		err := decoder.Decode(&guard)
+		if err != nil && err != io.EOF {
+			return response.BadRequest(err)
+		}
+	}
+
+	batchStartLock.Lock()
+	defer batchStartLock.Unlock()
+
+	workerLock.Lock()
+	defer workerLock.Unlock()
+
 	name := r.PathValue("name")
-	force := r.FormValue("force") == "1"
+	force := cleanupCompleted || r.FormValue("force") == "1"
+	cleanupStarted := false
 	var apiBatch api.Batch
 	err := transaction.Do(r.Context(), func(ctx context.Context) error {
 		// Get a record of all queue entries before we wipe the records.
@@ -835,7 +911,13 @@ func batchResetPost(d *Daemon, r *http.Request) response.Response {
 			return err
 		}
 
-		batch, err := d.batch.ResetBatchByName(ctx, name, d.queue, d.source, d.target, force)
+		var batch *migration.Batch
+		if cleanupCompleted {
+			batch, err = d.batch.GetByName(ctx, name)
+		} else {
+			batch, err = d.batch.ResetBatchByName(ctx, name, d.queue, d.source, d.target, force)
+		}
+
 		if err != nil {
 			return err
 		}
@@ -846,6 +928,18 @@ func batchResetPost(d *Daemon, r *http.Request) response.Response {
 		}
 
 		apiBatch = batch.ToAPI(windows)
+		if guard != nil {
+			queued := make([]api.QueueEntry, 0, len(entries))
+			for _, entry := range entries {
+				queued = append(queued, api.QueueEntry{InstanceUUID: entry.InstanceUUID, BatchName: entry.BatchName, Placement: entry.Placement})
+			}
+
+			err = guard.Check(apiBatch, queued)
+			if err != nil {
+				return incusAPI.StatusErrorf(http.StatusPreconditionFailed, "Reset refused: %v", err)
+			}
+		}
+		cleanupStarted = cleanupCompleted
 
 		// Get the list of VMs to to clean up.
 		instances, err := d.instance.GetAllQueued(ctx, entries)
@@ -880,8 +974,16 @@ func batchResetPost(d *Daemon, r *http.Request) response.Response {
 		}
 
 		for _, q := range entries {
-			inst := instMap[q.InstanceUUID]
+			inst, found := instMap[q.InstanceUUID]
+			if cleanupCompleted && !found {
+				return fmt.Errorf("Cannot clean up queue entry %q without its instance record", q.InstanceUUID)
+			}
+
 			t, ok := targetMap[q.Placement.TargetName]
+			if cleanupCompleted && !ok && q.Placement.TargetName != "" {
+				return fmt.Errorf("Cannot clean up missing target %q", q.Placement.TargetName)
+			}
+
 			if ok {
 				it, err := target.NewTarget(t.ToAPI())
 				if err != nil {
@@ -901,9 +1003,22 @@ func batchResetPost(d *Daemon, r *http.Request) response.Response {
 					return err
 				}
 
-				// Only remove VMs with a worker volume,
-				// in case we are resetting a completed or errored batch where some VMs have already completed migration.
-				if q.MigrationStatus != api.MIGRATIONSTATUS_FINISHED {
+				// Full reset includes completed target VMs.
+				if cleanupCompleted || q.MigrationStatus != api.MIGRATIONSTATUS_FINISHED {
+					if cleanupCompleted {
+						info, _, err := it.GetInstance(inst.GetName())
+						if err != nil && !incusAPI.StatusErrorCheck(err, http.StatusNotFound) {
+							cancel()
+							return err
+						}
+
+						if err == nil && (info.Config["user.migration_source"] != inst.Source ||
+							(info.Config["user.migration.uuid"] != inst.UUID.String() && info.Config["volatile.uuid"] != inst.UUID.String())) {
+							cancel()
+							return fmt.Errorf("Target instance %q does not belong to source instance %q", inst.GetName(), inst.UUID)
+						}
+					}
+
 					err = it.CleanupVM(ctx, inst.GetName(), !force)
 					cancel()
 					if err != nil && !incusAPI.StatusErrorCheck(err, http.StatusNotFound) {
@@ -914,9 +1029,18 @@ func batchResetPost(d *Daemon, r *http.Request) response.Response {
 				cancel()
 			}
 
-			// Power back on source VMs that were powered on for unfinished queue entries.
+			// Restore source power for reset entries.
 			s, ok := sourceMap[inst.Source]
-			if ok && q.Placement.Running && q.MigrationStatus != api.MIGRATIONSTATUS_FINISHED {
+			if cleanupCompleted && !ok {
+				return fmt.Errorf("Cannot restore missing source %q", inst.Source)
+			}
+
+			restorePower := q.Placement.Running
+			if cleanupCompleted && q.Placement.SourceWasRunning != nil {
+				restorePower = *q.Placement.SourceWasRunning
+			}
+
+			if ok && (restorePower || (cleanupCompleted && q.Placement.SourceWasRunning != nil)) && (cleanupCompleted || q.MigrationStatus != api.MIGRATIONSTATUS_FINISHED) {
 				is, err := source.NewVMSource(s.ToAPI())
 				if err != nil {
 					return err
@@ -929,17 +1053,49 @@ func batchResetPost(d *Daemon, r *http.Request) response.Response {
 					return err
 				}
 
-				err = is.PowerOnVM(ctx, inst.Properties.Location)
+				if restorePower {
+					err = is.PowerOnVM(ctx, inst.Properties.Location)
+				} else {
+					err = is.PowerOffVM(ctx, inst.Properties.Location)
+				}
+
 				cancel()
-				if err != nil && !source.IsVMwareNotFoundErr(err) {
+				if err != nil && (cleanupCompleted || !source.IsVMwareNotFoundErr(err)) {
 					return err
 				}
 			}
 		}
 
+		if cleanupCompleted {
+			batch, err = d.batch.ResetBatchByName(ctx, name, d.queue, d.source, d.target, true)
+			if err != nil {
+				return err
+			}
+
+			apiBatch = batch.ToAPI(windows)
+		}
+
 		return nil
 	})
 	if err != nil {
+		if cleanupStarted {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			stopErr := transaction.Do(stopCtx, func(ctx context.Context) error {
+				batch, err := d.batch.GetByName(ctx, name)
+				if err != nil {
+					return err
+				}
+
+				if batch.Status == api.BATCHSTATUS_RUNNING {
+					_, err = d.batch.StopBatchByName(ctx, name)
+				}
+
+				return err
+			})
+			err = errors.Join(err, stopErr)
+		}
+
 		return response.SmartError(err)
 	}
 

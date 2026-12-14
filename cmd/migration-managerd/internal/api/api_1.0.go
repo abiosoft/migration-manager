@@ -22,10 +22,12 @@ var api10 = []APIEndpoint{
 	batchCmd,
 	batchInstancesCmd,
 	batchResetCmd,
+	batchResetFullCmd,
 	batchStartCmd,
 	batchStopCmd,
 	batchesCmd,
 	instanceCmd,
+	instanceTargetCmd,
 	instanceLogsCmd,
 	instanceLogCmd,
 	instanceMonitoringHistoryCmd,
@@ -110,6 +112,12 @@ func api10Get(d *Daemon, r *http.Request) response.Response {
 		ServerVersion: version.Version,
 		Auth:          "untrusted",
 		AuthMethods:   []string{"oidc", "tls"},
+		APIExtensions: []string{api.APIExtensionTestRunGuard, api.APIExtensionTargetObservation},
+	}
+
+	certificate := d.ServerCert()
+	if certificate != nil {
+		srv.ServerFingerprint = certificate.Fingerprint()
 	}
 
 	// Return the authentication method, if any, that the client is using.

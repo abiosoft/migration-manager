@@ -108,6 +108,9 @@ type Target interface {
 	// Wrapper around Incus' GetInstance method.
 	GetInstance(name string) (*incusAPI.Instance, string, error)
 
+	// ObserveVM reads effective VM configuration, volume sizes, and optional guest state.
+	ObserveVM(ctx context.Context, name string, includeGuestState bool) (*api.InstanceTarget, error)
+
 	// Wrapper around Incus' UpdateInstance method.
 	UpdateInstance(name string, instanceDef incusAPI.InstancePut, ETag string) (incus.Operation, error)
 

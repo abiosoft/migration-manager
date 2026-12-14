@@ -1504,6 +1504,9 @@ func TestBatchService_StartBatchByName(t *testing.T) {
 					return entries, tc.queueSvcGetAllErr
 				},
 				CreateEntryFunc: func(ctx context.Context, queue migration.QueueEntry) (migration.QueueEntry, error) {
+					require.NotNil(t, queue.Placement.SourceWasRunning)
+					require.False(t, *queue.Placement.SourceWasRunning)
+					require.Equal(t, "9fde2160-d155-4980-a510-080aa7db5909", queue.Placement.TestRunID)
 					if tc.queueSvcCreateErr == nil {
 						newQueueEntries = append(newQueueEntries, queue.InstanceUUID.String())
 					}
@@ -1543,7 +1546,8 @@ func TestBatchService_StartBatchByName(t *testing.T) {
 			batchSvc := migration.NewBatchService(repo, instanceSvc)
 
 			// Run test
-			_, err := batchSvc.StartBatchByName(context.Background(), tc.batchName, windowSvc, networkSvc, queueSvc)
+			testCtx := migration.WithTestRunID(context.Background(), uuid.MustParse("9fde2160-d155-4980-a510-080aa7db5909"))
+			_, err := batchSvc.StartBatchByName(testCtx, tc.batchName, windowSvc, networkSvc, queueSvc)
 
 			// Assert
 			tc.assertErr(t, err)

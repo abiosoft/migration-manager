@@ -129,6 +129,8 @@ func (s queueService) UpdatePlacementByUUID(ctx context.Context, id uuid.UUID, p
 			return fmt.Errorf("Failed to get instance '%s': %w", id, err)
 		}
 
+		placement.SourceWasRunning = q.Placement.SourceWasRunning
+		placement.TestRunID = q.Placement.TestRunID
 		q.Placement = placement
 
 		err = q.Validate()
@@ -703,6 +705,8 @@ func (s queueService) RetryByUUID(ctx context.Context, id uuid.UUID, networkSvc 
 		q.MigrationStatusMessage = message
 		q.ImportStage = IMPORTSTAGE_BACKGROUND
 		q.MigrationWindowName = sql.NullString{}
+		placement.SourceWasRunning = q.Placement.SourceWasRunning
+		placement.TestRunID = q.Placement.TestRunID
 		q.Placement = *placement
 
 		return s.Update(ctx, q)

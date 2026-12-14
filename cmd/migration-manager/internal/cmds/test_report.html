@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Migration batch test suite · {{.Record.Status}} · {{.Record.ID}}</title>
+<style>
+:root{color-scheme:light;--bg:#f6f6f5;--surface:#fff;--ink:#202122;--muted:#5d6164;--line:#dcdedd;--neutral:#29566c;--good:#216344;--bad:#a42b24;--warning:#81530c}
+[data-theme="dark"]{color-scheme:dark;--bg:#18191a;--surface:#222425;--ink:#efefed;--muted:#b3b7b9;--line:#404344;--neutral:#9ec6da;--good:#8bc6a3;--bad:#ff9f96;--warning:#e7be7b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 system-ui,sans-serif}
+main{max-width:1240px;margin:auto;padding:32px 24px 64px}
+.title{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 18px;margin-top:4px}
+.title small{font-size:13px}
+h1{font-size:27px;font-weight:600;letter-spacing:-.025em;line-height:1.25;margin:0}
+h2{font-size:18px;font-weight:600;margin:0 0 14px}
+h3{font-size:17px;margin:0}
+p{margin:8px 0}
+a{color:var(--neutral);text-underline-offset:3px;overflow-wrap:anywhere}
+a:hover{text-decoration-thickness:2px}
+small,.muted{color:var(--muted)}
+code,pre{font-family:ui-monospace,monospace}
+code{overflow-wrap:anywhere}
+.section{background:var(--surface);margin:18px 0;padding:0 22px}
+.section>summary{padding:15px 0;font-size:18px}
+.section[open]>summary{border-bottom:1px solid var(--line);margin-bottom:16px}
+.section[open]{padding-bottom:16px}
+.section>summary h2{display:inline;font:inherit}
+.spinner{display:inline-block;width:.95em;height:.95em;vertical-align:-.1em;margin-inline-start:.45em;border:2px solid var(--line);border-top-color:var(--neutral);border-right-color:var(--neutral);border-radius:50%;animation:spin .85s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.spinner{animation:none}}
+.counts{display:flex;gap:10px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.counts span{padding:5px 12px;font-weight:650;border-radius:3px;background:color-mix(in srgb,currentColor 11%,var(--surface));border-left:3px solid}
+.neutral{color:var(--neutral)}
+.eyebrow{font-size:13px;color:var(--muted)}
+.badge{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;font-size:13px;font-weight:600;text-transform:capitalize;color:var(--neutral)}
+.badge::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.good{color:var(--good)}
+.bad{color:var(--bad)}
+.warning{color:var(--warning)}
+.topline,.links{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.topline{justify-content:space-between}
+.stats{display:grid;grid-template-columns:1fr 2fr;margin-top:18px;border-top:1px solid var(--line)}
+.card{padding:16px 0 0;align-content:center}
+.number{font-size:28px;font-weight:600}
+.bar{height:5px;border-radius:1px;background:var(--line);overflow:hidden}
+.bar span{display:block;height:100%;background:var(--neutral)}
+.metadata{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:20px}
+.metadata b{display:block;font-size:13px;font-weight:500;color:var(--muted);margin-bottom:2px}
+.scroll{overflow:auto}
+table{min-width:680px;border-collapse:collapse;width:100%;text-align:left;font-size:14px}
+th{color:var(--muted);font-size:13px;font-weight:600;background:var(--bg)}
+th,td{padding:11px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+td{overflow-wrap:anywhere}
+#history table{min-width:0}
+tr.failed td{background:color-mix(in srgb,var(--bad) 12%,var(--surface))}
+details{border:1px solid var(--line);border-radius:3px;padding:14px;margin:12px 0}
+summary{cursor:pointer;font-weight:600}
+summary .badge{margin-left:10px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);border-radius:3px;padding:14px;max-height:420px;overflow:auto;font-size:12px}
+.notice{border-left:4px solid var(--warning);background:color-mix(in srgb,var(--warning) 12%,var(--surface));padding:12px 16px;margin:16px 0}
+.error{border-left-color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,var(--surface))}
+.error pre{background:transparent;margin:0;padding:0;max-height:none}
+.controls{display:flex;gap:6px}
+.controls>*{display:grid;place-items:center;width:36px;height:36px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:4px;cursor:pointer}
+.controls>*:hover{border-color:var(--muted)}
+.controls svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#sun,[data-theme="dark"] #moon{display:none}
+[data-theme="dark"] #sun{display:block}
+.empty{color:var(--muted)}
+footer{color:var(--muted);font-size:13px;margin-top:25px}
+footer ul{padding-inline-start:20px}
+footer li+li{margin-top:4px}
+.chart{display:grid;grid-template-columns:auto minmax(50px,1fr) auto;align-items:center;gap:8px 16px;font-variant-numeric:tabular-nums}
+.chart b{text-align:right}
+.note{display:block;color:var(--neutral);font-weight:600}
+header.topline{flex-wrap:nowrap;align-items:center}
+
+@media(max-width:760px){main{padding:16px 12px}
+.stats{grid-template-columns:1fr}
+.metadata{grid-template-columns:1fr}
+.chart{gap:8px;font-size:13px;padding:12px}
+.section{padding:0 14px}
+h1{font-size:25px}
+}
+@media print{:root,[data-theme]{--bg:white;--surface:white;--ink:black;--muted:#444;color-scheme:light}
+body{background:var(--surface)}
+main{max-width:none;padding:0}
+.controls{display:none}
+details:not(.section),.card{break-inside:avoid}
+pre{max-height:none}
+a{color:inherit}
+}
+</style>
+</head>
+<body>
+<main>
+<header class="topline"><div><div class="eyebrow">Migration Manager</div><div class="title"><h1>Migration batch test suite</h1><small>Run <code>{{.Record.ID}}</code></small></div></div>
+<div class="controls">
+<a href="" aria-label="Refresh report" title="Refresh report"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-.7 6M20 4v6h-6"/></svg></a>
+<button type="button" id="theme" aria-label="Switch to dark mode" title="Switch to dark mode">
+<svg id="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
+<svg id="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+</button>
+</div></header>
+{{if .Active}}<div id="stale" class="notice" role="alert" data-generated="{{.Record.UpdatedAt.UnixMilli}}" hidden>This report is over 10 seconds old. Updates may be delayed. Refresh the page or check the test runner.</div>{{end}}
+<details class="section" id="summary" open>
+<summary><h2>Summary</h2></summary>
+<div class="topline"><span class="badge {{tone .Record.Status}}">{{label .Record.Status}}</span><small>{{if .Active}}Refreshes every 5 seconds · {{end}}Updated {{time .Record.UpdatedAt}}</small></div>
+<p><strong>{{.Summary}}</strong></p>
+<div class="metadata">
+<div><b>Server version</b>{{if .Record.ServerVersion}}{{.Record.ServerVersion}}{{else if .Active}}Waiting{{else}}Not discovered{{end}}</div>
+<div><b>Client version</b>{{.Record.ClientVersion}}</div><div><b>Elapsed</b>{{.Duration}}</div>
+<div><b>Started</b>{{time .Record.StartedAt}}</div><div><b>Completed</b>{{if .Active}}Waiting{{else}}{{time .Record.CompletedAt}}{{end}}</div><div><b>Run / cleanup budgets</b>{{.Record.Timeout}} / {{if .Record.CleanupTimeout}}{{.Record.CleanupTimeout}}{{else}}—{{end}}</div>
+</div>
+{{if .LinksAvailable}}<p>Migration Manager: <a href="{{.Record.UIURL}}/ui/">{{.Record.UIURL}}</a></p>{{else}}<p class="muted">Resource links unavailable. Set <code>--ui-url https://manager.example</code> when the public address cannot be inferred.</p>{{end}}
+<div class="stats">
+<div class="card"><div class="number">{{if and .Active (not .Instances)}}Waiting{{else}}{{.Completed}} / {{len .Instances}}{{end}}</div><div>Migration workflows finished</div></div>
+<div class="card chart" role="group" aria-label="Run statistics">
+<span>VMs with passing checks</span><div class="bar good"><span style="width:{{percent .Verified (len .Instances)}}%"></span></div><b>{{if .WaitingForChecks}}Waiting{{else}}{{.Verified}} / {{len .Instances}}{{end}}</b>
+<span>Checks passed</span><div class="bar"><span style="width:{{percent .Passed .TotalChecks}}%"></span></div><b>{{if .WaitingForChecks}}Waiting{{else}}{{.Passed}} / {{.TotalChecks}}{{if .ChecksInProgress}} so far{{end}}{{end}}</b>
+{{if .ShowCleanupCount}}<span>Batches tracked for cleanup</span><div class="bar"><span style="width:{{percent (len .Record.PendingCleanup) (len .Record.BatchNames)}}%"></span></div><b>{{len .Record.PendingCleanup}} / {{len .Record.BatchNames}}</b>{{end}}
+</div>
+</div>
+{{if .Record.Error}}<div class="notice error"><strong>Recorded run error</strong><pre>{{.Record.Error}}</pre></div>{{end}}
+{{if and (not .Active) .Record.PendingCleanup}}
+<div class="notice">
+<p><strong>Recovery required</strong> · {{range .Record.PendingCleanup}}<code>{{.}}</code> {{end}}</p>
+<p>Recover this run before starting another against the same lab.</p><code>migration-manager test recover {{.Record.ID}} --results-dir &lt;original-results-directory&gt;</code>
+</div>
+{{end}}
+</details>
+{{define "spinner"}}<span class="spinner" role="img" aria-label="Migration in progress"></span>{{end}}
+<details class="section" id="instances" open>
+<summary><h2>Instances</h2></summary>
+<div class="links">{{range .BatchLinks}}<span>{{if .URL}}<a href="{{.URL}}">Batch: {{.Name}}</a>{{else}}Batch: {{.Name}}{{end}}{{if .Running}}{{template "spinner"}}{{end}}{{if .State}} · {{.State}}{{end}}</span>{{end}}</div>
+<p class="muted">Last recorded migration state owned by this run; retained after cleanup. Resource links open the current lab; resources may have changed or been removed by cleanup.</p>
+<div class="scroll"><table><thead><tr><th>Instance / batch</th><th>Source → target / project</th><th>Migration state</th><th>Verification</th><th>Resources</th></tr></thead><tbody>
+{{range .Instances}}<tr class="{{if eq (tone .State) "bad"}}failed{{else}}{{.CheckState}}{{end}}"><td>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}{{if .Running}}{{template "spinner"}}{{end}}<br><small>{{.Batch.Name}}</small><br><small><code>{{.UUID}}</code></small></td><td>{{if .Source.URL}}<a href="{{.Source.URL}}">{{.Source.Name}}</a>{{else}}{{.Source.Name}}{{end}}<br>→ {{if .Target.URL}}<a href="{{.Target.URL}}">{{.Target.Name}}</a>{{else}}{{if .Target.Name}}{{.Target.Name}}{{else}}Not observed{{end}}{{end}}</td><td><span class="badge {{tone .State}}">{{.State}}</span>{{if .Message}}<br><small>{{.Message}}</small>{{end}}</td><td><span class="badge {{tone .CheckState}}">{{.CheckState}}</span></td><td>{{if .QueueURL}}<a href="{{.QueueURL}}">Queue entry</a><br>{{end}}{{if .LogsURL}}<a href="{{.LogsURL}}">Worker logs</a>{{end}}</td></tr>{{else}}<tr><td colspan="5" class="empty">{{if .Active}}Waiting for inventory{{else}}No instance inventory captured.{{end}}</td></tr>{{end}}
+</tbody></table></div>
+</details>
+<details class="section" id="verification" open>
+<summary><h2>Verification</h2></summary>
+<div class="counts">
+{{if .WaitingForChecks}}<span class="neutral">Waiting</span>{{else}}
+<span class="good">{{.Passed}} passed</span>
+<span class="bad">{{.Failed}} failed</span>
+<span class="neutral">{{.Skipped}} skipped</span>
+<span class="warning">{{.Incomplete}} incomplete</span>
+{{end}}
+</div>
+{{range .Instances}}<details id="checks-{{.UUID}}" {{if eq .CheckState "failed"}}open{{end}}><summary>{{.Name}} <span class="badge {{tone .CheckState}}">{{.CheckState}}</span></summary>
+{{if .Checks}}<div class="scroll"><table><thead><tr><th>Check</th><th>Result</th><th>VMware</th><th>Expected Incus</th><th>Migrated Incus</th></tr></thead><tbody>{{range .Checks}}<tr class="{{.Status}}"><td>{{.Name}}</td><td><span class="badge {{tone .Status}}">{{.Status}}</span>{{if eq .Status "skipped"}}<br><small>{{.Observed}}</small>{{end}}</td><td>{{or .Source "N/A"}}</td><td>{{or .Expected "—"}}{{if .Note}}<small class="note">{{.Note}}</small>{{end}}</td><td>{{if eq .Status "skipped"}}N/A{{else}}{{or .Observed "—"}}{{end}}</td></tr>{{end}}</tbody></table></div>{{else}}<p class="empty">{{if eq .CheckState "waiting"}}Waiting for verification{{else}}No verification checks recorded.{{end}}</p>{{end}}
+</details>{{end}}
+</details>
+<details class="section" id="diagnostics" open>
+<summary><h2>Diagnostics</h2></summary>
+{{if .Record.CleanupErrors}}<h3>Cleanup errors</h3>{{range .Record.CleanupErrors}}<pre>{{.}}</pre>{{end}}{{end}}
+{{if .Record.DiagnosticErrors}}<details id="messages" open><summary>Diagnostic collection messages ({{len .Record.DiagnosticErrors}})</summary>{{range .Record.DiagnosticErrors}}<pre>{{.}}</pre>{{end}}</details>{{end}}
+{{range $index, $attempt := .Record.RecoveryAttempts}}<details id="recovery-{{$index}}" open><summary>Recovery · {{time .StartedAt}}</summary><p>Previous state: {{label .PreviousStatus}} · Completed: {{time .CompletedAt}}</p>{{if .Error}}<pre>{{.Error}}</pre>{{else}}<p>No error recorded for this attempt.</p>{{end}}</details>{{end}}
+{{range .Instances}}{{if .Logs}}<details id="logs-{{.UUID}}"><summary>{{.Name}} · captured worker logs ({{len .Logs}})</summary>{{range .Logs}}<p>Session <code>{{.Session.Session}}</code> · Modified {{time .Session.Modified}} · Original size {{.Preview.Size}} bytes{{if .Preview.Truncated}} · <strong>Preview truncated</strong>{{end}}</p><pre>{{.Preview.Content}}</pre>{{end}}</details>{{end}}{{end}}
+{{if .Record.Log}}<details id="history"><summary>Activity Log ({{len .Record.Log}})</summary><pre>{{range .Record.Log}}{{.}}
+{{end}}</pre></details>
+{{else if .Events}}<details id="history"><summary>Activity Log ({{len .Record.Observations}})</summary><div class="scroll"><table><thead><tr><th>Observed</th><th>Finished workflows</th></tr></thead><tbody>{{range .Events}}<tr><td>{{time .At}}</td><td>{{.Finished}} / {{.Total}}{{if gt .Count 1}} ({{.Count}}){{end}}</td></tr>{{end}}</tbody></table></div></details>{{end}}
+</details>
+<footer>
+<ul>
+<li>This file includes the report styles, check results, and captured logs.</li>
+<li>You can read the report offline.</li>
+<li>Resource links require network access to Migration Manager and a signed-in session.</li>
+</ul>
+</footer>
+</main>
+<script>
+const root = document.documentElement;
+const button = document.getElementById("theme");
+function setTheme(theme) {
+  root.dataset.theme = theme;
+  button.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+  button.setAttribute("aria-label", button.title);
+}
+let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+try { theme = localStorage.getItem("migration-theme") || theme; } catch {}
+setTheme(theme);
+button.onclick = () => {
+  setTheme(root.dataset.theme === "dark" ? "light" : "dark");
+  try { localStorage.setItem("migration-theme", root.dataset.theme); } catch {}
+};
+for (const section of document.querySelectorAll("details[id]")) {
+  const saved = history.state?.[section.id];
+  if (typeof saved === "boolean") section.open = saved;
+  section.ontoggle = () => {
+    try { history.replaceState({...history.state, [section.id]: section.open}, ""); } catch {}
+  };
+}
+{{if .Active}}
+const stale = document.getElementById("stale");
+const remaining = Number(stale.dataset.generated) + 10001 - Date.now();
+if (remaining <= 0) {
+  stale.hidden = false;
+} else {
+  setTimeout(() => { stale.hidden = false; }, remaining);
+}
+setTimeout(() => { location.reload(); }, 5000);
+{{end}}
+</script>
+</body>
+</html>

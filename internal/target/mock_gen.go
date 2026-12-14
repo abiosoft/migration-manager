@@ -83,6 +83,9 @@ var _ Target = &TargetMock{}
 //			IsWaitingForOIDCTokensFunc: func() bool {
 //				panic("mock out the IsWaitingForOIDCTokens method")
 //			},
+//			ObserveVMFunc: func(ctx context.Context, name string, includeGuestState bool) (*api.InstanceTarget, error) {
+//				panic("mock out the ObserveVM method")
+//			},
 //			PushFileFunc: func(instanceName string, file string, destDir string) error {
 //				panic("mock out the PushFile method")
 //			},
@@ -176,6 +179,9 @@ type TargetMock struct {
 
 	// IsWaitingForOIDCTokensFunc mocks the IsWaitingForOIDCTokens method.
 	IsWaitingForOIDCTokensFunc func() bool
+
+	// ObserveVMFunc mocks the ObserveVM method.
+	ObserveVMFunc func(ctx context.Context, name string, includeGuestState bool) (*api.InstanceTarget, error)
 
 	// PushFileFunc mocks the PushFile method.
 	PushFileFunc func(instanceName string, file string, destDir string) error
@@ -332,6 +338,15 @@ type TargetMock struct {
 		// IsWaitingForOIDCTokens holds details about calls to the IsWaitingForOIDCTokens method.
 		IsWaitingForOIDCTokens []struct {
 		}
+		// ObserveVM holds details about calls to the ObserveVM method.
+		ObserveVM []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+			// Name is the name argument value.
+			Name string
+			// IncludeGuestState is the includeGuestState argument value.
+			IncludeGuestState bool
+		}
 		// PushFile holds details about calls to the PushFile method.
 		PushFile []struct {
 			// InstanceName is the instanceName argument value.
@@ -426,6 +441,7 @@ type TargetMock struct {
 	lockGetStoragePoolVolumeNames         sync.RWMutex
 	lockIsConnected                       sync.RWMutex
 	lockIsWaitingForOIDCTokens            sync.RWMutex
+	lockObserveVM                         sync.RWMutex
 	lockPushFile                          sync.RWMutex
 	lockSetClientTLSCredentials           sync.RWMutex
 	lockSetPostMigrationVMConfig          sync.RWMutex
@@ -1093,6 +1109,46 @@ func (mock *TargetMock) IsWaitingForOIDCTokensCalls() []struct {
 	mock.lockIsWaitingForOIDCTokens.RLock()
 	calls = mock.calls.IsWaitingForOIDCTokens
 	mock.lockIsWaitingForOIDCTokens.RUnlock()
+	return calls
+}
+
+// ObserveVM calls ObserveVMFunc.
+func (mock *TargetMock) ObserveVM(ctx context.Context, name string, includeGuestState bool) (*api.InstanceTarget, error) {
+	if mock.ObserveVMFunc == nil {
+		panic("TargetMock.ObserveVMFunc: method is nil but Target.ObserveVM was just called")
+	}
+	callInfo := struct {
+		Ctx               context.Context
+		Name              string
+		IncludeGuestState bool
+	}{
+		Ctx:               ctx,
+		Name:              name,
+		IncludeGuestState: includeGuestState,
+	}
+	mock.lockObserveVM.Lock()
+	mock.calls.ObserveVM = append(mock.calls.ObserveVM, callInfo)
+	mock.lockObserveVM.Unlock()
+	return mock.ObserveVMFunc(ctx, name, includeGuestState)
+}
+
+// ObserveVMCalls gets all the calls that were made to ObserveVM.
+// Check the length with:
+//
+//	len(mockedTarget.ObserveVMCalls())
+func (mock *TargetMock) ObserveVMCalls() []struct {
+	Ctx               context.Context
+	Name              string
+	IncludeGuestState bool
+} {
+	var calls []struct {
+		Ctx               context.Context
+		Name              string
+		IncludeGuestState bool
+	}
+	mock.lockObserveVM.RLock()
+	calls = mock.calls.ObserveVM
+	mock.lockObserveVM.RUnlock()
 	return calls
 }
 

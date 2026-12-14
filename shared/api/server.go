@@ -98,4 +98,10 @@ type ServerUntrusted struct {
 	// Read only: true
 	// Example: 1.0.0
 	ServerVersion string `json:"server_version" yaml:"server_version"`
+
+	// SHA256 fingerprint of the daemon certificate, used to bind test recovery to its original server.
+	ServerFingerprint string `json:"server_fingerprint" yaml:"server_fingerprint"`
+
+	// Supported optional API capabilities.
+	APIExtensions []string `json:"api_extensions" yaml:"api_extensions"`
 }

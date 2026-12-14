@@ -27,6 +27,10 @@ import (
 var vCenterSimulator *simulator.Server
 
 func TestMain(m *testing.M) {
+	if os.Getenv("MIGRATION_MANAGER_TEST_LOCK_CHILD") == "1" {
+		os.Exit(m.Run())
+	}
+
 	var model *simulator.Model
 	var err error
 

@@ -105,4 +105,12 @@ type Placement struct {
 	// Whether the target instance should be running after migration is complete.
 	// Example: true
 	Running bool `json:"running" yaml:"running"`
+
+	// Original source power state at queue creation; absent for older queue entries.
+	// Read only: true
+	SourceWasRunning *bool `json:"source_was_running,omitempty" yaml:"source_was_running,omitempty"`
+
+	// Owner of an automated test migration; preserved across placement updates.
+	// Read only: true
+	TestRunID string `json:"test_run_id,omitempty" yaml:"test_run_id,omitempty"`
 }

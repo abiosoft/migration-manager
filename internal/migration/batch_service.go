@@ -466,6 +466,13 @@ func (s batchService) StartBatchByName(ctx context.Context, batchName string, wi
 				return err
 			}
 
+			sourceWasRunning := inst.Properties.Running
+			placement.SourceWasRunning = &sourceWasRunning
+			testRunID, ok := ctx.Value(testRunContextKey{}).(string)
+			if ok {
+				placement.TestRunID = testRunID
+			}
+
 			status := api.MIGRATIONSTATUS_WAITING
 			message := "Performing initial migration checks"
 			err = inst.DisabledReason(batch.Config.RestrictionOverrides)

@@ -87,6 +87,9 @@ func main() {
 	targetCmd := cmds.CmdTarget{Global: &globalCmd}
 	app.AddCommand(targetCmd.Command())
 
+	testCmd := cmds.CmdTest{Global: &globalCmd}
+	app.AddCommand(testCmd.Command())
+
 	// warning sub-command
 	warningCmd := cmds.CmdWarning{Global: &globalCmd}
 	app.AddCommand(warningCmd.Command())
